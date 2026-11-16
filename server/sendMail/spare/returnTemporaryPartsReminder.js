@@ -59,11 +59,17 @@ async function getTransporter() {
     service: "smtp-mail.outlook.com",
     host: emailConfData.serverIP,
     port: emailConfData.emailPort,
+    secureConnection: false,
     secure: false,
+    logger: false,
+    debug: false,
     pool: true,
     maxConnections: 3,
     tls: {
       ciphers: "SSLv3",
+      // The plant relay uses a self-signed certificate; accept it the way the
+      // PM/BM senders do.
+      rejectUnauthorized: false,
     },
   });
   cachedHost = emailConfData.serverIP;

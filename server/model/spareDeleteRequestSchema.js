@@ -47,11 +47,14 @@ const spareDeleteRequestSchema = new mongoose.Schema(
     },
     requestDate: String,
 
-    /** "ONLY FOR TOOL ROOM USE" on the form. */
+    /**
+     * "ONLY FOR TOOL ROOM USE" on the form. null is a valid state: a
+     * non-tool-room requester never answers it.
+     */
     toolRoom: {
       requestStatus: {
         type: String,
-        enum: ["OK", "NOT OK"],
+        enum: ["OK", "NOT OK", null],
         default: null,
       },
     },

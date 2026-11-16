@@ -60,12 +60,15 @@ const spareChangeRequestSchema = new mongoose.Schema(
     },
     requestDate: String,
 
-    /** "ONLY FOR TOOL ROOM USE" on the form; the tool room may fill it. */
+    /**
+     * "ONLY FOR TOOL ROOM USE" on the form; the tool room may fill it.
+     * null is a valid state: a non-tool-room requester never answers it.
+     */
     toolRoom: {
       locationNo: String,
       requestStatus: {
         type: String,
-        enum: ["OK", "NOT OK"],
+        enum: ["OK", "NOT OK", null],
         default: null,
       },
     },

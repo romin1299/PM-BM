@@ -28,6 +28,8 @@ const sendMailForSpareRequest = async ({
       // ignoreTLS: true,
       tls: {
         ciphers: "SSLv3",
+        // The plant relay presents a self-signed certificate.
+        rejectUnauthorized: false,
       },
 
       //for local-development

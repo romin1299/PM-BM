@@ -22,11 +22,22 @@ const getTransporter = async () => {
       service: "smtp-mail.outlook.com",
       host: emailConfData.serverIP,
       port: emailConfData.emailPort,
+      secureConnection: false,
       secure: false,
+      logger: false,
+      debug: false,
       pool: true,
       maxConnections: 3,
       tls: {
         ciphers: "SSLv3",
+        /**
+         * The plant's mail relay presents a self-signed certificate, which
+         * Node rejects by default ("self signed certificate in certificate
+         * chain"). The PM/BM senders already talk to it successfully; this
+         * sender has to accept the same relay. Only the SMTP connection is
+         * affected — the application's own HTTPS certificate is untouched.
+         */
+        rejectUnauthorized: false,
       },
     });
     cachedHost = emailConfData.serverIP;
