@@ -434,14 +434,14 @@ function BM_Routes({ commonRoutes }) {
   const context = useContext(RoutingContext);
 
   const filteredRoutes = userRoutes?.find(
-    (userRoute) => userRoute?.user_type === context?.user_type
+    (userRoute) => userRoute?.user_type === context?.user_type,
   );
 
   // Inside the BMSidebar component, after defining the menuItems array
   const filteredItems = filteredMenuItems(
     menuItems,
     context?.user_type,
-    context?.tm_department
+    context?.tm_department,
   );
 
   return (

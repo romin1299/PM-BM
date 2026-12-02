@@ -4,6 +4,15 @@ const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
 
+/**
+ * Multer does not create its destination folder. On a fresh deployment the
+ * folder is absent until the first drawing is saved, so every request-sheet
+ * submission carrying an attachment failed with ENOENT ("no such file or
+ * directory"). Create it when this module loads, like the master importer does.
+ */
+const SPARE_DOCUMENTS_DIR = path.join(__dirname, "../../spareDocuments");
+fs.mkdirSync(SPARE_DOCUMENTS_DIR, { recursive: true });
+
 const tryCatchHandler = require("../../errorHandler/tryCatchHandler");
 const {
   spareApprovalStatus,
@@ -102,7 +111,7 @@ const minMaxViolationMessage = ({ changeParts, newPartFor }) => {
 
 const storageForDataSheetsOfBD = multer.diskStorage({
   destination: function (req, file, cb) {
-    cb(null, path.join(__dirname, "../../spareDocuments"));
+    cb(null, SPARE_DOCUMENTS_DIR);
   },
   filename: function (req, file, cb) {
     cb(null, Date.now() + "_" + file.originalname);
@@ -861,8 +870,7 @@ exports.updateSpareRequestSheet = tryCatchHandler(async (req, res, next) => {
   });
 
   const handleRemoveFile = (propFileName) =>
-    fs.unlink(
-      path.join(__dirname, `../../spareDocuments/${propFileName}`),
+    fs.unlink(path.join(SPARE_DOCUMENTS_DIR, propFileName),
       function (err) {
         if (err) return console.error(err);
       },

@@ -31,6 +31,14 @@ const machineSchema = mongoose.Schema({
   machine_code: {
     type: String,
   },
+  /**
+   * The machine's number in the legacy / tool-room system this plant used
+   * before IMOPS. Legacy master workbooks may name a machine by either this
+   * number or `machine_code`; the application always displays `machine_code`.
+   */
+  toolRoomMachineCode: {
+    type: String,
+  },
   machine_name: {
     type: String,
   },

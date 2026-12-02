@@ -215,6 +215,13 @@ const transformRow = ({ raw, references }) => {
   assign(document, NUMBER_FIELDS, raw, toNumber);
   assign(document, DATE_FIELDS, raw, toDate);
 
+  /**
+   * The legacy workbook carries no supplier-category column, so every imported
+   * part starts as Local. The order-tracking lead-time split reads this field,
+   * and the master can be reclassified as Imported afterwards.
+   */
+  document.supplierCategory = "Local";
+
   const legacyRef = {};
   assign(legacyRef, LEGACY_TEXT_FIELDS, raw, toText);
   assign(legacyRef, LEGACY_NUMBER_FIELDS, raw, toNumber);

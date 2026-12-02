@@ -3491,8 +3491,6 @@ router.post(
       //   ];
       // }
 
-      console.log(queryObj);
-
       approvalLogOfPM = await Machine.aggregate([
         {
           $match: {
@@ -9731,9 +9729,11 @@ router.post(
         completionDateOfInspection,
       } = req.body;
 
-const invalidMessage = validateImplementationInput(req.body);
+      const invalidMessage = validateImplementationInput(req.body);
       if (invalidMessage)
-        return res.status(400).json({ message: invalidMessage, showToast: true });
+        return res
+          .status(400)
+          .json({ message: invalidMessage, showToast: true });
 
       const loggedUserData = req.rootUser;
 
@@ -11151,7 +11151,6 @@ router.post("/submitLogHistory", authenticate, async (req, res) => {
 
     const logSaved = await newLog.save();
 
-
     if (logSaved) {
       return res.status(201).json("Log data added successfully");
     } else {
@@ -11352,7 +11351,6 @@ router.post(
       // console.log(newLog)
 
       const logSaved = await newLog.save();
-
 
       if (logSaved) {
         return res.status(201).json("Log data added successfully");

@@ -41,6 +41,9 @@ const UPDATABLE_FIELDS = [
   "partGroup",
   "maker",
   "supplierName",
+  // The workbook has no supplier-category column; the transformer sets every
+  // imported part to Local, and a re-import refreshes that default.
+  "supplierCategory",
   "unit",
   "registerSection",
   "leadTime",

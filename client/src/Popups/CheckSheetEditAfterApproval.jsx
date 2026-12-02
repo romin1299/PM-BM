@@ -20,11 +20,21 @@ const CheckSheetEditAfterApproval = ({
     checkSheetApprovalEditModalOpenClose,
     setCheckSheetApprovalEditModalOpenClose,
   ] = useState(false);
+  /**
+   * The checkpoint Edit buttons in this popup are deliberately NOT gated on the
+   * monthly safety form.
+   *
+   * The safety-form widget (PMSafetyForm) only renders for the current month;
+   * for every other month it renders just the header, so the form could never
+   * be filled from here and every checkpoint stayed disabled. This popup is the
+   * correction screen used after approval, so its checkpoints are always
+   * editable. The other PM screens keep their own safety-form gate.
+   */
   const [canSubmitCheckSheetPointData, setCanSubmitCheckSheetPointData] =
-    useState(false);
+    useState(true);
 
   const handleEditableCheckPointState = useCallback(
-    (isEditableRS) => setCanSubmitCheckSheetPointData(isEditableRS),
+    () => setCanSubmitCheckSheetPointData(true),
     [],
   );
 

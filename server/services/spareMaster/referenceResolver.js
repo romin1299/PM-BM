@@ -9,6 +9,12 @@ const User = require("../../model/userSchema");
 const { normalizeHeader: normalizeValue } = require("./columnMapping");
 
 /**
+ * Machine codes are compared without regard to spacing: old exports write
+ * "M-EN-VC-VSY-1 -05-010" while the catalogue holds "M-EN-VC-VSY-1-05-010".
+ */
+const normalizeCodeKey = (value) => normalizeValue(value).replace(/\s+/g, "");
+
+/**
  * Reference data for the Spare Master importer, loaded once per import.
  *
  * Every lookup a row needs — machine, the five hierarchy levels above it, and
@@ -37,7 +43,16 @@ const buildIndex = (docs, selector) => {
 
 const loadReferenceData = async () => {
   const [machines, lines, cells, subSections, sections, plants] = await Promise.all([
-    Machine.find({}, { machine_code: 1, machine_name: 1, machine_nickname: 1, line_names: 1 }).lean(),
+    Machine.find(
+      {},
+      {
+        machine_code: 1,
+        toolRoomMachineCode: 1,
+        machine_name: 1,
+        machine_nickname: 1,
+        line_names: 1,
+      },
+    ).lean(),
     Line.find({}, { line_id: 1, line_name: 1, cell_names: 1 }).lean(),
     Cell.find({}, { cell_id: 1, cell_name: 1, subSection_names: 1, section_names: 1, plant_names: 1 }).lean(),
     SubSection.find({}, { subSection_id: 1, subSection_name: 1 }).lean(),
@@ -49,7 +64,15 @@ const loadReferenceData = async () => {
 
   return {
     machines,
-    machineByCode: buildIndex(machines, (m) => m.machine_code),
+    machineByCode: buildIndex(machines, (m) => normalizeCodeKey(m.machine_code)),
+    /**
+     * The same machines keyed by their legacy / tool-room number. A workbook
+     * from the old system names machines by that number, so matching both
+     * identifiers is what lets the three master imports resolve those rows.
+     */
+    machineByToolRoomCode: buildIndex(machines, (m) =>
+      normalizeCodeKey(m.toolRoomMachineCode),
+    ),
     machineByName: buildIndex(machines, (m) => m.machine_name),
     machineByNickname: buildIndex(machines, (m) => m.machine_nickname),
     lineById: byId(lines),
@@ -71,8 +94,13 @@ const loadReferenceData = async () => {
  *
  *   1. MachineName matches exactly one machine_name
  *   2. MachineName matches several, and an Equipment code picks one of them
- *   3. any Equipment code matches a machine_code outright
- *   4. MachineName matches exactly one machine_nickname
+ *   3. MachineName itself is a machine_code or a toolRoomMachineCode
+ *   4. any Equipment code matches a machine_code or a toolRoomMachineCode
+ *   5. MachineName matches exactly one machine_nickname
+ *
+ * The tool-room code is the machine number the plant's previous system used.
+ * Workbooks from that system can name a machine by either number, so both
+ * identifiers are matched everywhere a code is considered.
  *
  * Ambiguity that none of these settle is left unresolved on purpose — guessing
  * between candidates would attach a part to the wrong machine and, through the
@@ -86,15 +114,34 @@ const resolveMachine = (references, { machineName, equipmentCodes = [] }) => {
 
   if (nameCandidates.length > 1) {
     const disambiguated = nameCandidates.find((candidate) =>
-      equipmentCodes.some((code) => normalizeValue(code) === normalizeValue(candidate.machine_code)),
+      equipmentCodes.some(
+        (code) =>
+          normalizeCodeKey(code) === normalizeCodeKey(candidate.machine_code) ||
+          normalizeCodeKey(code) ===
+            normalizeCodeKey(candidate.toolRoomMachineCode),
+      ),
     );
     if (disambiguated)
       return { machine: disambiguated, matchedBy: "machineName+equipmentCode" };
   }
 
+  // A workbook column may put the identifier itself in the MachineName cell.
+  const nameAsCode =
+    references.machineByCode.get(normalizeCodeKey(machineName)) ||
+    references.machineByToolRoomCode.get(normalizeCodeKey(machineName));
+  if (nameAsCode?.length === 1)
+    return { machine: nameAsCode[0], matchedBy: "machineCode" };
+
   for (const code of equipmentCodes) {
-    const byCode = references.machineByCode.get(normalizeValue(code));
-    if (byCode?.length === 1) return { machine: byCode[0], matchedBy: "equipmentCode" };
+    const byCode = references.machineByCode.get(normalizeCodeKey(code));
+    if (byCode?.length === 1)
+      return { machine: byCode[0], matchedBy: "equipmentCode" };
+
+    const byToolRoomCode = references.machineByToolRoomCode.get(
+      normalizeCodeKey(code),
+    );
+    if (byToolRoomCode?.length === 1)
+      return { machine: byToolRoomCode[0], matchedBy: "toolRoomMachineCode" };
   }
 
   const nicknameCandidates = references.machineByNickname.get(normalizeValue(machineName)) || [];
@@ -107,7 +154,7 @@ const resolveMachine = (references, { machineName, equipmentCodes = [] }) => {
     reason: nameCandidates.length > 1
       ? `Machine name "${machineName}" matches ${nameCandidates.length} machines and no equipment code identifies which`
       : machineName || equipmentCodes.length
-        ? `No machine found for name "${machineName || "(blank)"}" or equipment code(s) ${equipmentCodes.join(", ") || "(none)"}`
+        ? `No machine found for name "${machineName || "(blank)"}" or equipment code(s) ${equipmentCodes.join(", ") || "(none)"} (machine_code or tool-room code)`
         : "Row carries no machine name or equipment code",
   };
 };

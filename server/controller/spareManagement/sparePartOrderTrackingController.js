@@ -1,6 +1,8 @@
 const mongoose = require("mongoose");
+const moment = require("moment-timezone");
 
 const tryCatchHandler = require("../../errorHandler/tryCatchHandler");
+const unparseJSONData = require("../../utils/unparseJSONData");
 const {
   paginationRowLimit,
   buildRegexSearchFilter,
@@ -8,6 +10,11 @@ const {
 } = require("../../utils/spareManagementUtils");
 
 const Plant = require("../../model/plantSchema");
+const Section = require("../../model/sectionSchema");
+const SubSection = require("../../model/subSectionSchema");
+const Cell = require("../../model/cellSchema");
+const Line = require("../../model/lineSchema");
+const Machine = require("../../model/machineSchema");
 const RequestSheetOfSpare = require("../../model/requestSheetDataOfSpare");
 
 /**
@@ -39,6 +46,42 @@ const orderTrackingSearchFields = [
   "changeParts.standerOrManufacturingPart",
   "changeParts.normalOrUrgentPart",
 ];
+
+/** `flagForTogglingFilter` -> hierarchy level and the field that names it. */
+const hierarchyFilterDefinitions = {
+  plant: { label: "Plant", model: Plant, nameField: "plant_name" },
+  section: { label: "Section", model: Section, nameField: "section_name" },
+  subSection: {
+    label: "Sub-section",
+    model: SubSection,
+    nameField: "subSection_name",
+  },
+  cell: { label: "Product", model: Cell, nameField: "cell_name" },
+  line: { label: "Line", model: Line, nameField: "line_name" },
+  machine: {
+    label: "Machine",
+    model: Machine,
+    nameField: "machine_code",
+  },
+};
+
+/** Same labels the dashboard's pending-stage dropdown shows. */
+const pendingStageLabels = {
+  rsHODApprovalTimeStamp: "Internal Approval",
+  rsToolroomApprovalTimeStamp: "PR Generation",
+  rsPRAssignToAllBuyersTimeStamp: "PR Approval",
+  rsPOIssueToVendorTimeStamp: "PO Made",
+  rsPartReceiveTimeStamp: "Part Receipt",
+};
+
+const flagToHierarchyKey = {
+  "based-on-plant": "plant",
+  "based-on-section": "section",
+  "based-on-subSection": "subSection",
+  "based-on-cell": "cell",
+  "based-on-line": "line",
+  "based-on-machine": "machine",
+};
 
 exports.orderTrackingAggregationFilters = tryCatchHandler(
   async (req, res, next) => {
@@ -333,3 +376,198 @@ exports.findOrderTrackingData = tryCatchHandler(async (req, res, next) => {
     tableData: req.tableData,
   });
 });
+
+/**
+ * L2 export: the dashboard's checkboxes select individual part rows, so a
+ * selected export must be narrowed to those parts, not to the sheets that
+ * contain them. The ids are kept aside and matched again after `$unwind`.
+ */
+exports.addOrderTrackingExportFilters = tryCatchHandler(
+  async (req, res, next) => {
+    if (
+      req.query?.showOnlySelected === "true" ||
+      req.query?.selectedPartIds
+    ) {
+      req.selectedPartIds = String(req.query?.selectedPartIds ?? "")
+        .split(",")
+        .map((id) => id.trim())
+        .filter((id) => mongoose.Types.ObjectId.isValid(id))
+        .map((id) => new mongoose.Types.ObjectId(id));
+    }
+
+    return next();
+  },
+);
+
+/**
+ * The filters that produced this export, in the order a reader expects to see
+ * them. They travel in the CSV itself so a downloaded file explains its own
+ * scope; the hierarchy id is resolved to the name shown in the toolbar.
+ */
+exports.collectOrderTrackingExportFilters = tryCatchHandler(
+  async (req, res, next) => {
+    const filters = [];
+
+    if (req.query?.selectedYear)
+      filters.push({ label: "Year", value: req.query.selectedYear });
+
+    const hierarchyKey =
+      flagToHierarchyKey[req.query?.flagForTogglingFilter];
+    if (req.query?.selectedValue && hierarchyKey) {
+      const definition = hierarchyFilterDefinitions[hierarchyKey];
+      let name = req.query.selectedValue;
+
+      if (mongoose.Types.ObjectId.isValid(req.query.selectedValue)) {
+        const document = await definition.model
+          .findById(req.query.selectedValue, {
+            [definition.nameField]: 1,
+          })
+          .lean();
+        name = document?.[definition.nameField] ?? name;
+      }
+
+      filters.push({ label: definition.label, value: name });
+    }
+
+    if (req.query?.partRequestFor && req.query.partRequestFor !== "All")
+      filters.push({
+        label: "Department",
+        value: req.query.partRequestFor,
+      });
+
+    if (req.query?.pendingStage && req.query.pendingStage !== "All")
+      filters.push({
+        label: "Pending Stage",
+        value:
+          pendingStageLabels[req.query.pendingStage] ??
+          req.query.pendingStage,
+      });
+
+    if (req.query?.search)
+      filters.push({ label: "Search", value: req.query.search });
+
+    if (req.selectedPartIds)
+      filters.push({
+        label: "Selected Rows (L2)",
+        value: req.selectedPartIds.length,
+      });
+
+    req.exportFilters = filters;
+    return next();
+  },
+);
+
+exports.getOrderTrackingExportData = tryCatchHandler(
+  async (req, res, next) => {
+    const tableData = await RequestSheetOfSpare.aggregate([
+      { $match: req.queryObj },
+      { $sort: { _id: -1 } },
+      { $unwind: "$changeParts" },
+      ...(req.selectedPartIds
+        ? [
+            {
+              $match: {
+                "changeParts._id": { $in: req.selectedPartIds },
+              },
+            },
+          ]
+        : []),
+      { $sort: { "changeParts.batchId": -1 } },
+      {
+        $project: {
+          newOrReOrderRequest: 1,
+          requestSheetNo: 1,
+          newPartFor: 1,
+          cell: 1,
+          line: 1,
+          machine: 1,
+          "changeParts.partName": 1,
+          "changeParts.partModel": 1,
+          "changeParts.maker": 1,
+          "changeParts.poNumber": 1,
+          ...req.$project,
+        },
+      },
+      {
+        $project: {
+          _id: 0,
+          "Order Type": { $ifNull: ["$newOrReOrderRequest", ""] },
+          "Request No": { $ifNull: ["$requestSheetNo", ""] },
+          Product: { $ifNull: ["$cell.cell_name", ""] },
+          Maker: { $ifNull: ["$changeParts.maker", ""] },
+          Line: { $ifNull: ["$line.line_name", ""] },
+          "Machine No": { $ifNull: ["$machine.machine_code", ""] },
+          "Part name": { $ifNull: ["$changeParts.partName", ""] },
+          "Part model": { $ifNull: ["$changeParts.partModel", ""] },
+          "Request Submitted": { $ifNull: ["$rsSubmitted.timeStamp", ""] },
+          "Internal Approval": { $ifNull: ["$rsHODApproval.timeStamp", ""] },
+          "Tool Room Approval": {
+            $ifNull: ["$rsToolroomApproval.timeStamp", ""],
+          },
+          "PR Generation": { $ifNull: ["$rsPRGeneration.timeStamp", ""] },
+          "PR Approval": { $ifNull: ["$rsPRAssignToAllBuyers.timeStamp", ""] },
+          "PO Made": { $ifNull: ["$rsPOIssueToVendor.timeStamp", ""] },
+          "PO Number": { $ifNull: ["$changeParts.poNumber", ""] },
+          "Part Receipt": { $ifNull: ["$rsPartReceive.timeStamp", ""] },
+          "Part Inspection": {
+            $cond: [
+              { $eq: ["$newPartFor", "For use"] },
+              "N/A",
+              { $ifNull: ["$rsPartInspection.timeStamp", ""] },
+            ],
+          },
+          "MRN Issued": { $ifNull: ["$rsMRNIssued.timeStamp", ""] },
+          "MRN Approved": { $ifNull: ["$rsMRNApproved.timeStamp", ""] },
+        },
+      },
+    ]);
+
+    if (!tableData?.length)
+      return res.status(400).json({
+        message: "No spare sheets to display",
+        showToast: true,
+      });
+
+    req.tableData = tableData;
+    return next();
+  },
+);
+
+const csvCell = (value) =>
+  `"${String(value ?? "").replace(/"/g, '""')}"`;
+
+exports.exportOrderTrackingResponse = tryCatchHandler(
+  async (req, res, next) => {
+    const filters = req.exportFilters ?? [];
+    const generatedAt = moment()
+      .tz("Asia/Kolkata")
+      .format("DD-MM-YYYY hh:mm A");
+
+    /**
+     * The file explains its own scope: the filters that were active are written
+     * above the data, so a shared CSV cannot be mistaken for an unfiltered one.
+     */
+    const preamble = [
+      csvCell("Order Tracking Summary"),
+      `"Generated",${csvCell(generatedAt)}`,
+      "",
+      `"Filters Applied",`,
+      ...filters.map(
+        ({ label, value }) => `${csvCell(label)},${csvCell(value)}`,
+      ),
+      "",
+    ];
+
+    const tableData = `${preamble.join("\r\n")}\r\n${unparseJSONData(
+      req.tableData,
+    )}`;
+
+    return res.status(201).json({
+      message: "Order tracking sheets get successfully",
+      tableData,
+      fileName: `Order Tracking Summary_${moment()
+        .tz("Asia/Kolkata")
+        .format("YYYY-MM-DD_HH-mm-ss")}.csv`,
+    });
+  },
+);

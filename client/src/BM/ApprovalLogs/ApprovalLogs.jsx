@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useReducer } from "react";
+import React, { useEffect, useRef, useState, useReducer } from "react";
 import { Table, Input, ConfigProvider } from "antd";
 import moment from "moment-timezone";
 import ChartsToolbar from "../Reports/ManHourReport/SubComponents/ChartsToolbar";
@@ -16,7 +16,16 @@ const ApprovalLogs = () => {
   // const [approverHeaderList, setApproverHeaderList] = useState([]);
 
   const [columns, setColumns] = useState([]);
-  const [searchResult, setSearchResult] = useState([]);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [searchText, setSearchText] = useState("");
+  const [sorterState, setSorterState] = useState({
+    field: "machineNo",
+    order: "descend",
+  });
+  const requestIdRef = useRef(0);
 
   let commonColumns = [
     {
@@ -35,19 +44,7 @@ const ApprovalLogs = () => {
       // specify the condition of filtering result
       // here is that finding the name started with `value`
       // onFilter: (value, record) => record.line.indexOf(value) === 0,
-      sorter: (a, b) => {
-        const name1 = a.line.toUpperCase();
-        const name2 = b.line.toUpperCase();
-
-        let comparison = 0;
-
-        if (name1 < name2) {
-          comparison = 1;
-        } else if (name1 > name2) {
-          comparison = -1;
-        }
-        return comparison;
-      },
+      sorter: true,
       // fixed: "left",
       width: "15%",
       // sortDirections: ["descend"],
@@ -68,19 +65,7 @@ const ApprovalLogs = () => {
       // specify the condition of filtering result
       // here is that finding the name started with `value`
       // onFilter: (value, record) => record.line.indexOf(value) === 0,
-      sorter: (a, b) => {
-        const name1 = a.line.toUpperCase();
-        const name2 = b.line.toUpperCase();
-
-        let comparison = 0;
-
-        if (name1 < name2) {
-          comparison = 1;
-        } else if (name1 > name2) {
-          comparison = -1;
-        }
-        return comparison;
-      },
+      sorter: true,
       // fixed: "left",
       width: "15%",
       // sortDirections: ["descend"],
@@ -89,19 +74,7 @@ const ApprovalLogs = () => {
       title: "Machine No.",
       dataIndex: "machineNo",
       defaultSortOrder: "descend",
-      sorter: (a, b) => {
-        const name1 = a.machineNo.toUpperCase();
-        const name2 = b.machineNo.toUpperCase();
-
-        let comparison = 0;
-
-        if (name1 < name2) {
-          comparison = 1;
-        } else if (name1 > name2) {
-          comparison = -1;
-        }
-        return comparison;
-      },
+      sorter: true,
       // fixed: "left",
       width: "15%",
     },
@@ -114,41 +87,14 @@ const ApprovalLogs = () => {
     {
       title: "Request-Sheet No.",
       dataIndex: "requestSheetNoOfBM",
-      sorter: (a, b) => {
-        const name1 = a.requestSheetNoOfBM.toUpperCase();
-        const name2 = b.requestSheetNoOfBM.toUpperCase();
-
-        let comparison = 0;
-
-        if (name1 < name2) {
-          comparison = 1;
-        } else if (name1 > name2) {
-          comparison = -1;
-        }
-        return comparison;
-      },
+      sorter: true,
       // fixed: "left",
       width: "20%",
     },
     {
       title: "Problem Ocurred",
       dataIndex: "problemOccurredDateAndTimeOfBMForTable",
-      sorter: (a, b) => {
-        let comparison = 0;
-
-        if (
-          a.problemOccurredDateAndTimeOfBMForTable <
-          b.problemOccurredDateAndTimeOfBMForTable
-        ) {
-          comparison = 1;
-        } else if (
-          a.problemOccurredDateAndTimeOfBMForTable >
-          b.problemOccurredDateAndTimeOfBMForTable
-        ) {
-          comparison = -1;
-        }
-        return comparison;
-      },
+      sorter: true,
       // fixed: "left",
       width: "15%",
     },
@@ -248,11 +194,41 @@ const ApprovalLogs = () => {
   const [reduceState, reducerDispatch] = useReducer(reducer, initialState());
   const baseUrlForFiltering = "/getFiltrationValue/all-filtration";
 
-  const getApprovalLogDetails = async () => {
+  const getApprovalLogDetails = async ({
+    nextPage = page,
+    nextPageSize = pageSize,
+    nextSearch = searchText,
+    nextOrderBy = sorterState.field,
+    nextOrderDirection = sorterState.order,
+  } = {}) => {
+    if (!reduceState?.selectedValue) {
+      setLoading(false);
+      return;
+    }
+
+    const requestId = requestIdRef.current + 1;
+    requestIdRef.current = requestId;
+    setLoading(true);
+
     try {
+      const params = new URLSearchParams({
+        selectedYear: reduceState?.selectedYear ?? "",
+        selectedMonth: reduceState?.selectedMonth ?? "",
+        page: String(nextPage),
+        pageSize: String(nextPageSize),
+      });
+
+      if (nextSearch) params.set("search", nextSearch);
+      if (nextOrderBy) {
+        params.set("orderBy", nextOrderBy);
+        params.set(
+          "orderDirection",
+          nextOrderDirection === "ascend" ? "asc" : "desc",
+        );
+      }
+
       const res = await fetch(
-        // `/getApprovalLogDetails`,
-        `/getApprovalLogDetails/${reduceState?.flagForTogglingFilter}/${reduceState?.selectedValue}/?selectedYear=${reduceState?.selectedYear}&&selectedMonth=${reduceState?.selectedMonth}`,
+        `/getApprovalLogDetails/${reduceState?.flagForTogglingFilter}/${reduceState?.selectedValue}/?${params.toString()}`,
         {
           method: "GET",
           headers: {
@@ -260,29 +236,38 @@ const ApprovalLogs = () => {
             "Content-Type": "application/json",
           },
           credentials: "include",
-        }
+        },
       );
+
       const data = await res.json();
+      if (requestId !== requestIdRef.current) return;
+
       if (res.status === 404) {
         console.log("error", data?.message);
+        setApprovalLogs([]);
+        setTotal(0);
       } else {
-        // setApproverHeaderList(data?.mergedApprovalListArray);
-        generateHeader(data?.mergedApprovalListArray);
-        setApprovalLogs(data?.approvalDataLogs);
+        generateHeader(data?.mergedApprovalListArray ?? []);
+        setApprovalLogs(data?.approvalDataLogs ?? []);
+        setTotal(data?.totalCount ?? 0);
       }
     } catch (error) {
       console.log(error);
+    } finally {
+      if (requestId === requestIdRef.current) setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (
-      reduceState?.selectedValue
-      // &&
-      // (flagForTogglingFilter === "based-on-cell" ||
-      //   flagForTogglingFilter === "based-on-line")
-    ) {
-      getApprovalLogDetails();
+    if (reduceState?.selectedValue) {
+      setPage(1);
+      getApprovalLogDetails({
+        nextPage: 1,
+        nextPageSize: pageSize,
+        nextSearch: searchText,
+        nextOrderBy: sorterState.field,
+        nextOrderDirection: sorterState.order,
+      });
     }
   }, [
     reduceState?.selectedValue,
@@ -290,17 +275,38 @@ const ApprovalLogs = () => {
     reduceState?.selectedMonth,
   ]);
 
-  const onChange = (pagination, filters, sorter, extra) => {
-    console.log("params", pagination, filters, sorter, extra);
+  const onChange = (pagination, filters, sorter) => {
+    const nextSorter = Array.isArray(sorter) ? sorter[0] : sorter;
+    const nextPage = pagination?.current || 1;
+    const nextPageSize = pagination?.pageSize || pageSize;
+    const nextField =
+      nextSorter?.field || nextSorter?.columnKey || sorterState.field;
+    const nextOrder = nextSorter?.order || sorterState.order;
+
+    setPage(nextPage);
+    setPageSize(nextPageSize);
+    setSorterState({ field: nextField, order: nextOrder });
+
+    getApprovalLogDetails({
+      nextPage,
+      nextPageSize,
+      nextSearch: searchText,
+      nextOrderBy: nextField,
+      nextOrderDirection: nextOrder,
+    });
   };
 
   const findSearchValue = (value) => {
-    let searchResultFind = approvalLogs.filter((obj) => {
-      return obj?.requestSheetNoOfBM
-        ?.toLowerCase()
-        ?.startsWith(value?.toLowerCase());
+    const nextSearch = value || "";
+    setSearchText(nextSearch);
+    setPage(1);
+    getApprovalLogDetails({
+      nextPage: 1,
+      nextPageSize: pageSize,
+      nextSearch,
+      nextOrderBy: sorterState.field,
+      nextOrderDirection: sorterState.order,
     });
-    setSearchResult(searchResultFind);
   };
 
   return (
@@ -350,11 +356,19 @@ const ApprovalLogs = () => {
       >
         <Table
           columns={columns}
-          dataSource={searchResult?.length > 0 ? searchResult : approvalLogs}
+          dataSource={approvalLogs}
+          loading={loading}
           onChange={onChange}
           // width={"100%"}
           scroll={{ x: 3000, y: 600 }}
-          pagination={false}
+          pagination={{
+            current: page,
+            pageSize,
+            total,
+            showSizeChanger: true,
+            pageSizeOptions: ["10", "20", "50", "100"],
+            showTotal: (count, range) => `${range[0]}-${range[1]} of ${count}`,
+          }}
           bordered
         />
       </ConfigProvider>

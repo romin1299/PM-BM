@@ -1,4 +1,11 @@
-import React, { useEffect, useReducer, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
+import axios from "axios";
 import MaterialTable from "@material-table/core";
 import { Col, Container, Row } from "react-bootstrap";
 import {
@@ -32,6 +39,7 @@ import MainRequestSheetForView from "../Tabs/RequestSheetForView/MainRequestShee
 
 const AllTheRequestSheetOfBMatOnePlacePlantWise = () => {
   const [loading, setLoading] = useState(true);
+  const [pageInfo, setPageInfo] = useState({ page: 0, pageSize: 50 });
   const [selectedRow, setSelectedRow] = useState();
   const [requestSheetModalOpenClose, setRequestSheetModalOpenClose] =
     useState(false);
@@ -82,6 +90,10 @@ const AllTheRequestSheetOfBMatOnePlacePlantWise = () => {
 
   const [reduceStateForRequestSheetData, reducerDispatchForRequestSheetData] =
     useReducer(reducerForRequestSheetData, initialStateForRequestSheetData);
+
+  const tableRef = useRef(null);
+  const requestIdRef = useRef(0);
+  const lastQueryRef = useRef({});
 
   const baseUrlForFiltering = "/getFiltrationValue/plant-level-filtration";
 
@@ -296,7 +308,8 @@ const AllTheRequestSheetOfBMatOnePlacePlantWise = () => {
   const requestSheetHeader = [
     {
       title: "Sr. No.",
-      render: (rowData) => `${rowData.tableData.id + 1}`,
+      render: (rowData) =>
+        `${pageInfo.page * pageInfo.pageSize + rowData.tableData.id + 1}`,
       editable: false,
       width: "5%",
     },
@@ -447,65 +460,117 @@ const AllTheRequestSheetOfBMatOnePlacePlantWise = () => {
     }),
   ];
 
-  const getAllRequestSheetData = async () => {
-    setLoading(true);
-    try {
-      const res = await fetch(
-        `/getRequestSheetData/${reduceState?.flagForTogglingFilter}/${
-          reduceState?.selectedValue
-        }/?selectedYear=${reduceState?.selectedYear}&&selectedMonth=${
-          reduceState?.selectedMonth
-        }&&selectedRSStatus=${
-          reduceState?.selectedRSStatus
-        }&&selectedMaintenanceType=${
-          reduceState?.selectedMaintenanceType
-        }&&selectedCurrentStatusOfRS=${
-          reduceState?.selectedCurrentStatusOfRS
-        }&&greaterValue=${betweenValue?.greaterValue || 1000}&&lesserValue=${
-          betweenValue?.lesserValue || 0
-        }`,
-        {
-          method: "GET",
-          headers: {
-            Accept: "application/json",
-            "Content-Type": "application/json",
-          },
-          credentials: "include",
-        }
-      );
-
-      const {
-        message,
-        requestSheetData,
-        counters,
-        TLHOSS_and_TM_user_list,
-        // MTD_or_PRD_user_list,
-      } = await res.json();
-
-      if (res?.status === 201) {
-        reducerDispatchForRequestSheetData({
-          type: ACTION.GET,
-          requestSheetData,
-          TLHOSS_and_TM_user_list,
-          // MTD_or_PRD_user_list,
-          counters,
-          message,
-        });
-      } else {
-        reducerDispatchForRequestSheetData({
-          type: ACTION.GET,
-          message,
+  const requestSheetPageQuery = useCallback(
+    (query = {}) => {
+      if (!reduceState?.selectedValue) {
+        setLoading(false);
+        return Promise.resolve({
+          data: [],
+          totalCount: 0,
+          page: query.page || 0,
         });
       }
-    } catch (error) {
-      console.log(error);
-    }
 
-    setLoading(false);
-  };
+      const requestId = requestIdRef.current + 1;
+      requestIdRef.current = requestId;
+      lastQueryRef.current = query;
+      const page = query.page || 0;
+      const pageSize = query.pageSize || 50;
+      setPageInfo({ page, pageSize });
+      setLoading(true);
 
-  useEffect(() => {
-    if (reduceState?.selectedValue) getAllRequestSheetData();
+      return axios
+        .get(
+          `/getRequestSheetData/${reduceState?.flagForTogglingFilter}/${reduceState?.selectedValue}`,
+          {
+            params: {
+              selectedYear: reduceState?.selectedYear,
+              selectedMonth: reduceState?.selectedMonth,
+              selectedRSStatus: reduceState?.selectedRSStatus,
+              selectedMaintenanceType: reduceState?.selectedMaintenanceType,
+              selectedCurrentStatusOfRS:
+                reduceState?.selectedCurrentStatusOfRS,
+              greaterValue: betweenValue?.greaterValue || 1000,
+              lesserValue: betweenValue?.lesserValue || 0,
+              page: (query.page || 0) + 1,
+              pageSize: query.pageSize || 50,
+              search: query.search || "",
+              orderBy: query.orderBy?.field || "",
+              orderDirection: query.orderDirection || "",
+            },
+          },
+        )
+        .then((res) => {
+          if (requestId !== requestIdRef.current)
+            return { data: [], totalCount: 0, page };
+
+          const {
+            message,
+            requestSheetData,
+            counters,
+            TLHOSS_and_TM_user_list,
+            totalCount,
+          } = res.data || {};
+
+          reducerDispatchForRequestSheetData({
+            type: ACTION.GET,
+            requestSheetData,
+            TLHOSS_and_TM_user_list,
+            counters,
+            message,
+          });
+
+          return {
+            data: requestSheetData ?? [],
+            totalCount: totalCount ?? requestSheetData?.length ?? 0,
+            page,
+          };
+        })
+        .catch((error) => {
+          console.log(error);
+          return { data: [], totalCount: 0, page };
+        })
+        .finally(() => {
+          if (requestId === requestIdRef.current) setLoading(false);
+        });
+    },
+    [
+      reduceState?.selectedValue,
+      reduceState?.selectedYear,
+      reduceState?.selectedMonth,
+      reduceState?.selectedRSStatus,
+      reduceState?.selectedMaintenanceType,
+      reduceState?.selectedCurrentStatusOfRS,
+      reduceState?.flagForTogglingFilter,
+      betweenValue?.greaterValue,
+      betweenValue?.lesserValue,
+    ],
+  );
+
+  const fetchAllForExport = useCallback(async () => {
+    if (!reduceState?.selectedValue) return [];
+
+    const query = lastQueryRef.current || {};
+    const res = await axios.get(
+      `/getRequestSheetData/${reduceState?.flagForTogglingFilter}/${reduceState?.selectedValue}`,
+      {
+        params: {
+          selectedYear: reduceState?.selectedYear,
+          selectedMonth: reduceState?.selectedMonth,
+          selectedRSStatus: reduceState?.selectedRSStatus,
+          selectedMaintenanceType: reduceState?.selectedMaintenanceType,
+          selectedCurrentStatusOfRS: reduceState?.selectedCurrentStatusOfRS,
+          greaterValue: betweenValue?.greaterValue || 1000,
+          lesserValue: betweenValue?.lesserValue || 0,
+          search: query.search || "",
+          orderBy: query.orderBy?.field || "",
+          orderDirection: query.orderDirection || "",
+          exportAll: true,
+        },
+      },
+    );
+
+    return res.data?.requestSheetData ?? [];
   }, [
     reduceState?.selectedValue,
     reduceState?.selectedYear,
@@ -513,6 +578,23 @@ const AllTheRequestSheetOfBMatOnePlacePlantWise = () => {
     reduceState?.selectedRSStatus,
     reduceState?.selectedMaintenanceType,
     reduceState?.selectedCurrentStatusOfRS,
+    reduceState?.flagForTogglingFilter,
+    betweenValue?.greaterValue,
+    betweenValue?.lesserValue,
+  ]);
+
+  useEffect(() => {
+    if (reduceState?.selectedValue) tableRef.current?.onQueryChange();
+  }, [
+    reduceState?.selectedValue,
+    reduceState?.flagForTogglingFilter,
+    reduceState?.selectedYear,
+    reduceState?.selectedMonth,
+    reduceState?.selectedRSStatus,
+    reduceState?.selectedMaintenanceType,
+    reduceState?.selectedCurrentStatusOfRS,
+    betweenValue?.greaterValue,
+    betweenValue?.lesserValue,
   ]);
 
   return (
@@ -629,6 +711,7 @@ const AllTheRequestSheetOfBMatOnePlacePlantWise = () => {
         </Box>
         <Box className="mt-1 cell p-0 border-0">
           <MaterialTable
+            tableRef={tableRef}
             localization={{
               header: {
                 actions: "Actions",
@@ -638,7 +721,7 @@ const AllTheRequestSheetOfBMatOnePlacePlantWise = () => {
             actions={requestSheetActions}
             icons={tableIcons}
             columns={requestSheetHeader}
-            data={reduceStateForRequestSheetData?.requestSheetData}
+            data={requestSheetPageQuery}
             title={filtration}
             options={{
               ...MaterialTableOptions,
@@ -651,21 +734,25 @@ const AllTheRequestSheetOfBMatOnePlacePlantWise = () => {
               exportMenu: [
                 {
                   label: "Export PDF",
-                  exportFunc: (cols, data) =>
+                  exportFunc: async (cols) => {
+                    const rows = await fetchAllForExport();
                     ExportPdf(
                       cols,
-                      data,
+                      rows,
                       `All requestSheet ${moment().format("DD-MM-YYYY")}`
-                    ),
+                    );
+                  },
                 },
                 {
                   label: "Export CSV",
-                  exportFunc: (cols, data) =>
+                  exportFunc: async (cols) => {
+                    const rows = await fetchAllForExport();
                     ExportCsv(
                       cols,
-                      data,
+                      rows,
                       `All requestSheet ${moment().format("DD-MM-YYYY")}`
-                    ),
+                    );
+                  },
                 },
               ],
             }}

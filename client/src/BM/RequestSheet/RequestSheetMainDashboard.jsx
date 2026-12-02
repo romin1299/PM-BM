@@ -1,4 +1,11 @@
-import React, { useState, useEffect, useReducer, useContext } from "react";
+import React, {
+  useCallback,
+  useContext,
+  useEffect,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Container, Row, Col } from "react-bootstrap";
 import { cyan, deepPurple, green, indigo, yellow } from "@mui/material/colors";
@@ -45,6 +52,7 @@ import SafetyFormV2 from "../../CM/Components/ReqestSheetOfCM/SafetyFormV2";
 
 const RequestSheetMainDashboard = () => {
   const [loading, setLoading] = React.useState(true);
+  const [pageInfo, setPageInfo] = useState({ page: 0, pageSize: 50 });
 
   const navigate = useNavigate();
   const location = useLocation();
@@ -184,86 +192,138 @@ const RequestSheetMainDashboard = () => {
   const [reduceStateForRequestSheetData, reducerDispatchForRequestSheetData] =
     useReducer(reducerForRequestSheetData, initialStateForRequestSheetData);
 
+  const tableRef = useRef(null);
+  const requestIdRef = useRef(0);
+  const lastQueryRef = useRef({});
+
   const [reduceState, reducerDispatch] = useReducer(
     reducer,
     initialState("Yes"),
   );
   const baseUrlForFiltering = "/getFiltrationValue/all-filtration";
 
-  const getAllRequestSheetData = async (controller = {}) => {
-    setLoading(true);
-    try {
-      const res = await axios.get(
-        `/getRequestSheetData/${reduceState?.flagForTogglingFilter}/${
-          reduceState?.selectedValue
-        }/?selectedYear=${reduceState?.selectedYear}&&selectedMonth=${
-          reduceState?.selectedMonth
-        }&&selectedRSStatus=${
-          reduceState?.selectedRSStatus
-        }&&selectedMaintenanceType=${
-          reduceState?.selectedMaintenanceType
-        }&&selectedCurrentStatusOfRS=${
-          reduceState?.selectedCurrentStatusOfRS
-        }&&greaterValue=${greaterValue || 1000}&&lesserValue=${
-          lesserValue || 0
-        }`,
-        {
-          signal: controller?.signal,
-        }
-      );
-
-      // const res = await fetch(
-      //   `/getRequestSheetData/${reduceState?.flagForTogglingFilter}/${
-      //     reduceState?.selectedValue
-      //   }/?selectedYear=${reduceState?.selectedYear}&&selectedMonth=${
-      //     reduceState?.selectedMonth
-      //   }&&selectedRSStatus=${
-      //     reduceState?.selectedRSStatus
-      //   }&&selectedMaintenanceType=${
-      //     reduceState?.selectedMaintenanceType
-      //   }&&greaterValue=${greaterValue || 1000}&&lesserValue=${
-      //     lesserValue || 0
-      //   }`,
-
-      //   {
-      //     method: "GET",
-      //     headers: {
-      //       Accept: "application/json",
-      //       "Content-Type": "application/json",
-      //     },
-      //     credentials: "include",
-      //   }
-      // );
-
-      const {
-        message,
-        requestSheetData,
-        counters,
-        TLHOSS_and_TM_user_list,
-        // MTD_or_PRD_user_list,
-      } = res?.data;
-
-      if (res?.status === 201) {
-        reducerDispatchForRequestSheetData({
-          type: ACTION.GET,
-          requestSheetData,
-          TLHOSS_and_TM_user_list,
-          // MTD_or_PRD_user_list,
-          counters,
-          message,
-        });
-      } else {
-        reducerDispatchForRequestSheetData({
-          type: ACTION.GET,
-          message,
+  const requestSheetPageQuery = useCallback(
+    (query = {}) => {
+      if (!reduceState?.selectedValue) {
+        setLoading(false);
+        return Promise.resolve({
+          data: [],
+          totalCount: 0,
+          page: query.page || 0,
         });
       }
-    } catch (error) {
-      console.log(error);
-    }
 
-    setLoading(false);
-  };
+      const requestId = requestIdRef.current + 1;
+      requestIdRef.current = requestId;
+      lastQueryRef.current = query;
+      const page = query.page || 0;
+      const pageSize = query.pageSize || 50;
+      setPageInfo({ page, pageSize });
+      setLoading(true);
+
+      return axios
+        .get(
+          `/getRequestSheetData/${reduceState?.flagForTogglingFilter}/${reduceState?.selectedValue}`,
+          {
+            params: {
+              selectedYear: reduceState?.selectedYear,
+              selectedMonth: reduceState?.selectedMonth,
+              selectedRSStatus: reduceState?.selectedRSStatus,
+              selectedMaintenanceType: reduceState?.selectedMaintenanceType,
+              selectedCurrentStatusOfRS:
+                reduceState?.selectedCurrentStatusOfRS,
+              greaterValue: greaterValue || 1000,
+              lesserValue: lesserValue || 0,
+              page: (query.page || 0) + 1,
+              pageSize: query.pageSize || 50,
+              search: query.search || "",
+              orderBy: query.orderBy?.field || "",
+              orderDirection: query.orderDirection || "",
+            },
+          },
+        )
+        .then((res) => {
+          if (requestId !== requestIdRef.current)
+            return { data: [], totalCount: 0, page };
+
+          const {
+            message,
+            requestSheetData,
+            counters,
+            TLHOSS_and_TM_user_list,
+            totalCount,
+          } = res.data || {};
+
+          reducerDispatchForRequestSheetData({
+            type: ACTION.GET,
+            requestSheetData,
+            TLHOSS_and_TM_user_list,
+            counters,
+            message,
+          });
+
+          return {
+            data: requestSheetData ?? [],
+            totalCount: totalCount ?? requestSheetData?.length ?? 0,
+            page,
+          };
+        })
+        .catch((error) => {
+          console.log(error);
+          return { data: [], totalCount: 0, page };
+        })
+        .finally(() => {
+          if (requestId === requestIdRef.current) setLoading(false);
+        });
+    },
+    [
+      reduceState?.selectedValue,
+      reduceState?.selectedYear,
+      reduceState?.selectedMonth,
+      reduceState?.selectedRSStatus,
+      reduceState?.selectedMaintenanceType,
+      reduceState?.selectedCurrentStatusOfRS,
+      reduceState?.flagForTogglingFilter,
+      greaterValue,
+      lesserValue,
+    ],
+  );
+  const fetchAllForExport = useCallback(async () => {
+    if (!reduceState?.selectedValue) return [];
+
+    const query = lastQueryRef.current || {};
+    const res = await axios.get(
+      `/getRequestSheetData/${reduceState?.flagForTogglingFilter}/${reduceState?.selectedValue}`,
+      {
+        params: {
+          selectedYear: reduceState?.selectedYear,
+          selectedMonth: reduceState?.selectedMonth,
+          selectedRSStatus: reduceState?.selectedRSStatus,
+          selectedMaintenanceType: reduceState?.selectedMaintenanceType,
+          selectedCurrentStatusOfRS: reduceState?.selectedCurrentStatusOfRS,
+          greaterValue: greaterValue || 1000,
+          lesserValue: lesserValue || 0,
+          search: query.search || "",
+          orderBy: query.orderBy?.field || "",
+          orderDirection: query.orderDirection || "",
+          exportAll: true,
+        },
+      },
+    );
+
+    return res.data?.requestSheetData ?? [];
+  }, [
+    reduceState?.selectedValue,
+    reduceState?.selectedYear,
+    reduceState?.selectedMonth,
+    reduceState?.selectedRSStatus,
+    reduceState?.selectedMaintenanceType,
+    reduceState?.selectedCurrentStatusOfRS,
+    reduceState?.flagForTogglingFilter,
+    greaterValue,
+    lesserValue,
+  ]);
+
   useEffect(() => {
     localStorage.setItem("greaterValue", "");
     localStorage.setItem("lesserValue", "");
@@ -352,13 +412,10 @@ const RequestSheetMainDashboard = () => {
   const [safetyFormModalOpen, setSafetyFormModalOpen] = useState(false);
 
   useEffect(() => {
-    const controller = new AbortController();
-    if (reduceState?.selectedValue) getAllRequestSheetData(controller);
-    return () => {
-      controller.abort();
-    };
+    if (reduceState?.selectedValue) tableRef.current?.onQueryChange();
   }, [
     reduceState?.selectedValue,
+    reduceState?.flagForTogglingFilter,
     reduceState?.selectedYear,
     reduceState?.selectedMonth,
     reduceState?.selectedRSStatus,
@@ -388,12 +445,9 @@ const RequestSheetMainDashboard = () => {
       return updateState;
     });
 
-  const handleUpdateSheetInTable = (requestSheet) =>
-    reducerDispatchForRequestSheetData({
-      type: ACTION.UPDATE_REQUEST_SHEET,
-      requestSheet,
-      message: "Safety form submitted",
-    });
+  const handleUpdateSheetInTable = () => {
+    tableRef.current?.onQueryChange();
+  };
 
   // const conditionalBasedEditableFunctionForPRD = (_, row) => {
   //   if (
@@ -567,7 +621,8 @@ const RequestSheetMainDashboard = () => {
   const requestSheetHeader = [
     {
       title: "Sr. No.",
-      render: (rowData) => `${rowData.tableData.id + 1}`,
+      render: (rowData) =>
+        `${pageInfo.page * pageInfo.pageSize + rowData.tableData.id + 1}`,
       editable: false,
       width: "5%",
     },
@@ -1021,7 +1076,7 @@ const RequestSheetMainDashboard = () => {
             height: "32px",
             paddingInline: "10px",
           }}
-          onClick={getAllRequestSheetData}
+          onClick={() => tableRef.current?.onQueryChange()}
         >
           Go
         </Button>
@@ -1175,6 +1230,7 @@ const RequestSheetMainDashboard = () => {
 
         <Box className="mt-1 cell p-0 border-0">
           <MaterialTable
+            tableRef={tableRef}
             localization={{
               header: {
                 actions: "Actions",
@@ -1188,7 +1244,7 @@ const RequestSheetMainDashboard = () => {
             actions={requestSheetActions}
             icons={tableIcons}
             columns={requestSheetHeader}
-            data={reduceStateForRequestSheetData?.requestSheetData}
+            data={requestSheetPageQuery}
             title={filtration}
             // tableRef={this.tableRef.current.onQueryChange()}
 
@@ -1221,6 +1277,7 @@ const RequestSheetMainDashboard = () => {
                 new Promise(async (resolve, reject) => {
                   // setTimeout(() => {
                   await deleteRequestSheet(selectedRow);
+                  tableRef.current?.onQueryChange();
                   resolve();
                   // }, 500);
                 }),
@@ -1228,6 +1285,7 @@ const RequestSheetMainDashboard = () => {
               onRowUpdate: (updatedRow, oldRow) =>
                 new Promise(async (resolve, reject) => {
                   await updateRequestSheet(updatedRow);
+                  tableRef.current?.onQueryChange();
                   resolve();
                 }),
             }}
@@ -1249,10 +1307,7 @@ const RequestSheetMainDashboard = () => {
             // }}
             options={{
               ...MaterialTableOptions,
-              pageSize:
-                reduceStateForRequestSheetData?.requestSheetData?.length > 10
-                  ? 50
-                  : reduceStateForRequestSheetData?.requestSheetData?.length,
+              pageSize: 50,
               maxBodyHeight: "auto",
               showTitle: true,
               // actionsCellStyle: {
@@ -1261,21 +1316,25 @@ const RequestSheetMainDashboard = () => {
               exportMenu: [
                 {
                   label: "Export PDF",
-                  exportFunc: (cols, data) =>
+                  exportFunc: async (cols) => {
+                    const rows = await fetchAllForExport();
                     ExportPdf(
                       cols,
-                      data,
+                      rows,
                       `All requestSheet ${moment().format("DD-MM-YYYY")}`,
-                    ),
+                    );
+                  },
                 },
                 {
                   label: "Export CSV",
-                  exportFunc: (cols, data) =>
+                  exportFunc: async (cols) => {
+                    const rows = await fetchAllForExport();
                     ExportCsv(
                       cols,
-                      data,
+                      rows,
                       `All requestSheet ${moment().format("DD-MM-YYYY")}`,
-                    ),
+                    );
+                  },
                 },
               ],
             }}

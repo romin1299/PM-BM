@@ -16,6 +16,7 @@ import SpareSheetCustomTable, {
 import OtherTaskStatusConfiguration from "./OtherTaskStatusConfiguration";
 import OtherFilters from "./OtherFilters";
 import SpareSummery from "../SpareSheets/SpareSummery";
+import ExportCSV from "../SparePartIssuance/ExportCSV";
 
 import "./SpareOrderTracking.scss";
 
@@ -545,18 +546,47 @@ const OrderTrackingDashboard = memo((props) => {
     [showOnlySelected],
   );
 
+  /**
+   * The CSV must follow whatever the reader is looking at. On L2 that is the
+   * ticked part rows, so their ids travel with the request; otherwise the
+   * server exports every row that survives the hierarchy, department, stage
+   * and search filters.
+   */
+  const exportParams = useMemo(
+    () => ({
+      ...apiReferencePropsBasedOnFilters.params,
+      ...(showOnlySelected
+        ? {
+            showOnlySelected: "true",
+            selectedPartIds: [...selectedRows.keys()].join(","),
+          }
+        : {}),
+    }),
+    [
+      apiReferencePropsBasedOnFilters.params,
+      showOnlySelected,
+      selectedRows,
+    ],
+  );
+
   return (
     <div style={{ overflow: "auto" }}>
       <div className="cell p-2 rounded-2 d-flex justify-content-between">
         <SpareSummery
           apiReferencePropsBasedOnFilters={apiReferencePropsBasedOnFilters}
         />
-        <OtherFilters
-          {...otherSelectedFilters}
-          mode={mode}
-          setMode={setMode}
-          handleSelectOtherFilters={handleSelectOtherFilters}
-        />
+        <div className="d-flex gap-2 justify-content-end">
+          <OtherFilters
+            {...otherSelectedFilters}
+            mode={mode}
+            setMode={setMode}
+            handleSelectOtherFilters={handleSelectOtherFilters}
+          />
+          <ExportCSV
+            axiosParams={exportParams}
+            url="/v1/spare/spareOrderTacking/spareRequestSheet/export"
+          />
+        </div>
       </div>
       <SpareSheetCustomTable
         apiReferencePropsBasedOnFilters={apiReferencePropsBasedOnFilters}

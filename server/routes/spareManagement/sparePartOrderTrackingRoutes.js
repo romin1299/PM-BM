@@ -10,6 +10,10 @@ const {
   orderTrackingDashboardProjection,
   getOKBudgetOrNGApprovedRequestSheets,
   findOrderTrackingData,
+  addOrderTrackingExportFilters,
+  collectOrderTrackingExportFilters,
+  getOrderTrackingExportData,
+  exportOrderTrackingResponse,
 } = require("../../controller/spareManagement/sparePartOrderTrackingController");
 
 router
@@ -20,6 +24,18 @@ router
     orderTrackingDashboardProjection,
     getOKBudgetOrNGApprovedRequestSheets,
     findOrderTrackingData,
+  );
+
+router
+  .route("/spareOrderTacking/spareRequestSheet/export")
+  .get(
+    spareFilterMiddleware,
+    orderTrackingAggregationFilters,
+    addOrderTrackingExportFilters,
+    collectOrderTrackingExportFilters,
+    orderTrackingDashboardProjection,
+    getOrderTrackingExportData,
+    exportOrderTrackingResponse,
   );
 
 module.exports = router;

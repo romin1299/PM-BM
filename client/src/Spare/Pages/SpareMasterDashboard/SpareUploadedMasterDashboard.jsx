@@ -152,7 +152,7 @@ const SpareUploadedMasterDashboard = memo(({ masterType }) => {
                 startIcon={<AddIcon />}
                 onClick={() => setShowQualityForm(true)}
               >
-                New Quality Confirmation
+                New Repaid Part
               </Button>
             )}
           </div>

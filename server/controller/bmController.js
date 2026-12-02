@@ -887,6 +887,99 @@ router.post(
 
 const findRequestSheetMiddleware = async (req, res, next) => {
   try {
+    /**
+     * Server-side paging for the two large dashboards (Request Sheet Progress
+     * Monitoring and Plant Breakdown Status). The older clients do not send
+     * page/pageSize, so they keep the previous "return everything" behaviour.
+     */
+    const requestedPage = Number.parseInt(req.query?.page, 10);
+    const requestedPageSize = Number.parseInt(req.query?.pageSize, 10);
+    const exportAll = req.query?.exportAll === "true";
+    const shouldPaginate =
+      !exportAll &&
+      Number.isInteger(requestedPage) &&
+      requestedPage > 0 &&
+      Number.isInteger(requestedPageSize) &&
+      requestedPageSize > 0;
+    const page = shouldPaginate ? requestedPage : 1;
+    const pageSize = shouldPaginate ? Math.min(requestedPageSize, 100) : null;
+
+    const searchText =
+      typeof req.query?.search === "string" ? req.query.search.trim() : "";
+    const escapedSearch = searchText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const searchMatch = searchText
+      ? {
+          $or: [
+            "requestSheetNoOfBM",
+            "requestSheetStatus",
+            "maintenanceType",
+            "currentStatusOfBD.status",
+            "currentStatusOfBD.estimatedTime",
+            "currentStatusOfBD.remarks",
+            "machine.machine_code",
+            "machine.machine_name",
+            "line.line_name",
+            "cell.cell_name",
+            "breakDownBasicDataFilledByPRD.problemFaced",
+            "maintenanceReportFilledByMTD.firstTimeOrRepeat",
+            "finalActivity",
+            "work_order_status",
+            "requestSheetCreatedBy_V2.tm_name",
+            "partQualityCheckedByPRD_V2.tm_name",
+            "partQualityCheckedByMTD_V2.tm_name",
+          ].map((field) => ({ [field]: new RegExp(escapedSearch, "i") })),
+        }
+      : null;
+
+    if (searchMatch) {
+      const matchingUsers = await User.find(
+        { tm_name: new RegExp(escapedSearch, "i") },
+        { _id: 1 },
+      )
+        .limit(100)
+        .lean();
+
+      if (matchingUsers.length) {
+        const ids = matchingUsers.map((user) => user._id);
+        searchMatch.$or.push(
+          { assignUser: { $in: ids } },
+          { handOverUser: { $in: ids } },
+        );
+      }
+    }
+
+    const allowedSortFields = [
+      "requestSheetNoOfBM",
+      "cell",
+      "line",
+      "machineNo",
+      "machineName",
+      "problem",
+      "problemOccurredDateAndTimeOfBM",
+      "maintenanceType",
+      "requestSheetStatus",
+      "currentStatusOfBD.status",
+      "currentStatusOfBD.estimatedTime",
+      "currentStatusOfBD.remarks",
+      "lossTime",
+      "work_order_status",
+      "assignUser",
+      "handOverUser",
+      "handOverTime",
+      "finalActivity",
+      "firstTimeOrRepeat",
+      "MTDUser",
+      "PRDUser",
+    ];
+    const requestedSort = req.query?.orderBy;
+    const sortField = allowedSortFields.includes(requestedSort)
+      ? requestedSort
+      : "_id";
+    const sortDirection = req.query?.orderDirection === "asc" ? 1 : -1;
+    const paginateBeforeProject = shouldPaginate && sortField === "_id";
+
+    req.page = page;
+    req.pageSize = pageSize;
     // const page = parseInt(req.query.page) || 1; // Default to page 1
     // const pageSize = parseInt(req.query.pageSize) || 10; // Default to 10 records per page
 
@@ -1001,6 +1094,7 @@ const findRequestSheetMiddleware = async (req, res, next) => {
 
     const requestSheetData = await RequestSheetOfBM.aggregate([
       ...req.queryPipeline,
+      ...(searchMatch ? [{ $match: searchMatch }] : []),
       {
         $lookup: {
           from: "users",
@@ -1038,6 +1132,9 @@ const findRequestSheetMiddleware = async (req, res, next) => {
       {
         $sort: { _id: -1 },
       },
+      ...(paginateBeforeProject
+        ? [{ $skip: (page - 1) * pageSize }, { $limit: pageSize }]
+        : []),
       {
         $project: {
           IsSafetyFormCreated: 1,
@@ -1117,9 +1214,29 @@ const findRequestSheetMiddleware = async (req, res, next) => {
           currentStatusOfBD: 1,
         },
       },
-    ]);
+      ...(shouldPaginate && !paginateBeforeProject
+        ? [
+            { $sort: { [sortField]: sortDirection } },
+            { $skip: (page - 1) * pageSize },
+            { $limit: pageSize },
+          ]
+        : []),
+    ]).allowDiskUse(true);
+
+    if (shouldPaginate) {
+      const countResult = await RequestSheetOfBM.aggregate([
+        ...req.queryPipeline,
+        ...(searchMatch ? [{ $match: searchMatch }] : []),
+        { $count: "total" },
+      ]);
+      req.totalCount = countResult?.[0]?.total ?? 0;
+    }
 
     if (requestSheetData?.length === 0) {
+      if (shouldPaginate) {
+        req.requestSheetData = [];
+        return next();
+      }
       return res.status(400).json({
         message: "No data to display",
       });
@@ -2147,6 +2264,7 @@ router.get(
         message: "Request-sheet data get successfully",
         requestSheetData: req?.requestSheetData,
         TLHOSS_and_TM_user_list: req?.TLHOSS_and_TM_user_list,
+        totalCount: req?.totalCount ?? req?.requestSheetData?.length ?? 0,
         counters: {
           ...counters?.[0],
         },
@@ -5906,7 +6024,8 @@ router.patch(
       // The current stage (MTD TL) needs no selection of its own; drop an empty
       // entry for it so it is not treated as a chosen approver below.
       const formattedKey = stageKey(
-        sheetApprovalState?.getDataForApprovalDashboard?.departmentAndGradeOfUser,
+        sheetApprovalState?.getDataForApprovalDashboard
+          ?.departmentAndGradeOfUser,
       );
       if (
         formattedKey &&
@@ -15957,7 +16076,8 @@ router.patch(
       // The stage being acted on, from the sheet itself rather than the copy in
       // the request body — the body cannot choose which stage it is approving.
       const currentStageKey = stageKey(
-        getRequestSheetData.getDataForApprovalDashboard.departmentAndGradeOfUser,
+        getRequestSheetData.getDataForApprovalDashboard
+          .departmentAndGradeOfUser,
       );
       const keyOfChangeApprovalStatusFromPendingToAcceptedOrRejectedForCondition = `approvalStatusOf${currentStageKey}`;
       const keyOfSendingEmailToNextHigherAuthority = `approvalOf${currentStageKey}`;
@@ -16338,6 +16458,56 @@ router.get(
     try {
       delete req?.queryObj?.maintenanceType;
 
+      const requestedPage = Number.parseInt(req.query?.page, 10);
+      const requestedPageSize = Number.parseInt(req.query?.pageSize, 10);
+      const shouldPaginate =
+        Number.isInteger(requestedPage) &&
+        requestedPage > 0 &&
+        Number.isInteger(requestedPageSize) &&
+        requestedPageSize > 0;
+      const page = shouldPaginate ? requestedPage : 1;
+      const pageSize = shouldPaginate ? Math.min(requestedPageSize, 100) : null;
+
+      const searchText =
+        typeof req.query?.search === "string" ? req.query.search.trim() : "";
+      const escapedSearch = searchText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const searchMatch = searchText
+        ? {
+            requestSheetNoOfBM: {
+              $regex: `^${escapedSearch}`,
+              $options: "i",
+            },
+          }
+        : null;
+
+      const allowedSortFields = [
+        "cell",
+        "line",
+        "machineNo",
+        "machineName",
+        "requestSheetNoOfBM",
+        "problemOccurredDateAndTimeOfBMForTable",
+        "assignUser",
+        "handOverUser",
+      ];
+      const sortField = allowedSortFields.includes(req.query?.orderBy)
+        ? req.query.orderBy
+        : "machineNo";
+      const sortDirection = req.query?.orderDirection === "asc" ? 1 : -1;
+
+      const approvalLogMatch = {
+        ...req.queryObj,
+        ...(searchMatch ?? {}),
+        $and: [
+          { requestSheetStatus: { $ne: "Generated" } },
+          { requestSheetStatus: { $ne: "Assigned" } },
+          { requestSheetStatus: { $ne: "Work Order Open" } },
+          { requestSheetStatus: { $ne: "Work Order Pending" } },
+          { requestSheetStatus: { $ne: "Work Order Closed" } },
+          { requestSheetStatus: { $ne: "Fill Sheet" } },
+        ],
+      };
+
       const findLoggedUserPlantData = await Plant.findOne({
         plant_id: req?.rootUser?.plant_data?.split("-")?.[0],
       });
@@ -16369,29 +16539,7 @@ router.get(
       const getDataOfRequestSheetApprovalLogs =
         await RequestSheetOfBM?.aggregate([
           {
-            $match: {
-              ...req.queryObj,
-              $and: [
-                {
-                  requestSheetStatus: { $ne: "Generated" },
-                },
-                {
-                  requestSheetStatus: { $ne: "Assigned" },
-                },
-                {
-                  requestSheetStatus: { $ne: "Work Order Open" },
-                },
-                {
-                  requestSheetStatus: { $ne: "Work Order Pending" },
-                },
-                {
-                  requestSheetStatus: { $ne: "Work Order Closed" },
-                },
-                {
-                  requestSheetStatus: { $ne: "Fill Sheet" },
-                },
-              ],
-            },
+            $match: approvalLogMatch,
           },
 
           // {
@@ -16571,11 +16719,23 @@ router.get(
               rejectedRemarksOfRequestSheet: 1,
             },
           },
+          ...(shouldPaginate
+            ? [
+                { $sort: { [sortField]: sortDirection } },
+                { $skip: (page - 1) * pageSize },
+                { $limit: pageSize },
+              ]
+            : []),
         ]);
+
+      const totalCount = shouldPaginate
+        ? await RequestSheetOfBM.countDocuments(approvalLogMatch)
+        : getDataOfRequestSheetApprovalLogs.length;
 
       res.status(201).json({
         message: "Get approval data successfully",
         approvalDataLogs: getDataOfRequestSheetApprovalLogs,
+        totalCount,
         mergedApprovalListArray,
       });
     } catch (error) {
@@ -21033,8 +21193,6 @@ router
       //     "__v": 0
       // }
 
-      console.log(safetyForm);
-
       return res.status(201).json({ message: "Get successfully", safetyForm });
     } catch (error) {
       logger.error(error);
@@ -21048,7 +21206,7 @@ const handleUpdateDB = async function () {
   await User.updateMany(
     {},
     {
-      password: "$2a$12$AzIjYPBD6mAgxnUPXkOYi.goO7bX/oj9CRXYOWAf28iL7BmW2hide",
+      password: "$2a$12$ZSG0oXqGOov/xDvt9Ti5Be/q8485bBDnZ85uyjPKhjzDbJs9bgl7C",
     },
   );
 
@@ -21172,178 +21330,223 @@ const handleUpdateDB2 = async function () {
 };
 
 const handleUpdateDB3 = async function () {
-  console.log("started...");
-  const requestSheetData = await RequestSheetOfBM.aggregate([
-    {
-      /**
-       * Only the sheets this migration has not reached yet, so a run that died
-       * part-way can simply be started again.
-       *
-       * `machine` is the marker because one sheet's updateOne writes all eleven
-       * fields in a single atomic call: once `machine` is an embedded object,
-       * that sheet finished and everything its lookups resolved was stored.
-       * Before the migration the field holds an ObjectId — or nothing — so
-       * "not an object" is exactly the set still to do.
-       *
-       * Re-running is harmless either way: every write is the same value
-       * derived from the same refs, so a sheet processed twice is unchanged.
-       * A sheet whose machineRef points at a machine that no longer exists
-       * resolves to nothing, keeps a non-object `machine`, and so is picked up
-       * by every run without ever being able to finish; it writes nothing, and
-       * the `$and` below leaves it alone once any other field has been filled.
-       */
-      $match: {
-        machine: { $not: { $type: "object" } },
-        line: { $not: { $type: "object" } },
-        cell: { $not: { $type: "object" } },
-        subSection: { $not: { $type: "object" } },
-        section: { $not: { $type: "object" } },
-        plant: { $not: { $type: "object" } },
-      },
-    },
+  /**
+   * Migration: fill the BM hierarchy snapshots and the V2 user snapshots.
+   *
+   * Processed in _id batches with narrow lookups. The previous version
+   * aggregated every matching sheet and its full machine/user documents into
+   * memory at once, which exhausted the heap on a production-sized collection.
+   */
+  const BATCH_SIZE = 200;
+
+  const baseMatch = {
+    machine: { $not: { $type: "object" } },
+    line: { $not: { $type: "object" } },
+    cell: { $not: { $type: "object" } },
+    subSection: { $not: { $type: "object" } },
+    section: { $not: { $type: "object" } },
+    plant: { $not: { $type: "object" } },
+  };
+
+  const hierarchyLookups = [
     {
       $lookup: {
         from: "machinesalldatas",
-        localField: "machineRef",
-        foreignField: "_id",
+        let: { ref: "$machineRef" },
+        pipeline: [
+          { $match: { $expr: { $eq: ["$_id", "$$ref"] } } },
+          {
+            $project: {
+              _id: 1,
+              machine_code: 1,
+              machine_name: 1,
+              machine_nickname: 1,
+            },
+          },
+        ],
         as: "machine",
       },
     },
     {
       $lookup: {
         from: "lines",
-        localField: "lineRef",
-        foreignField: "_id",
+        let: { ref: "$lineRef" },
+        pipeline: [
+          { $match: { $expr: { $eq: ["$_id", "$$ref"] } } },
+          { $project: { _id: 1, line_name: 1 } },
+        ],
         as: "line",
       },
     },
     {
       $lookup: {
         from: "cells",
-        localField: "cellRef",
-        foreignField: "_id",
+        let: { ref: "$cellRef" },
+        pipeline: [
+          { $match: { $expr: { $eq: ["$_id", "$$ref"] } } },
+          { $project: { _id: 1, cell_name: 1 } },
+        ],
         as: "cell",
       },
     },
     {
       $lookup: {
         from: "subsections",
-        localField: "subSectionRef",
-        foreignField: "_id",
+        let: { ref: "$subSectionRef" },
+        pipeline: [
+          { $match: { $expr: { $eq: ["$_id", "$$ref"] } } },
+          { $project: { _id: 1, subSection_name: 1 } },
+        ],
         as: "subSection",
       },
     },
     {
       $lookup: {
         from: "sections",
-        localField: "sectionRef",
-        foreignField: "_id",
+        let: { ref: "$sectionRef" },
+        pipeline: [
+          { $match: { $expr: { $eq: ["$_id", "$$ref"] } } },
+          {
+            $project: {
+              _id: 1,
+              section_name: 1,
+              dashboardLevel: 1,
+            },
+          },
+        ],
         as: "section",
       },
     },
     {
       $lookup: {
         from: "plants",
-        localField: "plantRef",
-        foreignField: "_id",
+        let: { ref: "$plantRef" },
+        pipeline: [
+          { $match: { $expr: { $eq: ["$_id", "$$ref"] } } },
+          { $project: { _id: 1, plant_name: 1 } },
+        ],
         as: "plant",
       },
     },
-    {
-      $lookup: {
-        from: "users",
-        localField: "requestSheetCreatedBy",
-        foreignField: "_id",
-        as: "requestSheetCreatedBy",
-      },
-    },
-    {
-      $lookup: {
-        from: "users",
-        localField: "partQualityCheckedByPRD",
-        foreignField: "_id",
-        as: "partQualityCheckedByPRD",
-      },
-    },
-    {
-      $lookup: {
-        from: "users",
-        localField: "partQualityCheckedByMTD",
-        foreignField: "_id",
-        as: "partQualityCheckedByMTD",
-      },
-    },
-    {
-      $lookup: {
-        from: "users",
-        localField: "machineSafetyCheckedByPRD",
-        foreignField: "_id",
-        as: "machineSafetyCheckedByPRD",
-      },
-    },
-    {
-      $lookup: {
-        from: "users",
-        localField: "machineSafetyCheckedByMTD",
-        foreignField: "_id",
-        as: "machineSafetyCheckedByMTD",
-      },
-    },
-    {
-      $project: {
-        machine: { $arrayElemAt: ["$machine", 0] },
-        line: { $arrayElemAt: ["$line", 0] },
-        cell: { $arrayElemAt: ["$cell", 0] },
-        subSection: { $arrayElemAt: ["$subSection", 0] },
-        section: { $arrayElemAt: ["$section", 0] },
-        plant: { $arrayElemAt: ["$plant", 0] },
-        requestSheetCreatedBy: { $arrayElemAt: ["$requestSheetCreatedBy", 0] },
-        partQualityCheckedByPRD: {
-          $arrayElemAt: ["$partQualityCheckedByPRD", 0],
-        },
-        partQualityCheckedByMTD: {
-          $arrayElemAt: ["$partQualityCheckedByMTD", 0],
-        },
-        machineSafetyCheckedByPRD: {
-          $arrayElemAt: ["$machineSafetyCheckedByPRD", 0],
-        },
-        machineSafetyCheckedByMTD: {
-          $arrayElemAt: ["$machineSafetyCheckedByMTD", 0],
-        },
-      },
-    },
-  ]);
+  ];
 
-  console.log("Get data:", requestSheetData.length);
+  const userFields = [
+    "requestSheetCreatedBy",
+    "partQualityCheckedByPRD",
+    "partQualityCheckedByMTD",
+    "machineSafetyCheckedByPRD",
+    "machineSafetyCheckedByMTD",
+  ];
 
-  for (let index = 0; index < requestSheetData.length; index++) {
-    const element = requestSheetData[index];
+  const userLookups = userFields.map((field) => ({
+    $lookup: {
+      from: "users",
+      let: { ref: "$" + field },
+      pipeline: [
+        { $match: { $expr: { $eq: ["$_id", "$$ref"] } } },
+        {
+          $project: {
+            _id: 1,
+            tm_no: 1,
+            user_type: 1,
+            tm_name: 1,
+            email: 1,
+          },
+        },
+      ],
+      as: field,
+    },
+  }));
 
-    await RequestSheetOfBM.updateOne(
+  const snapshotFields = [
+    "machine",
+    "line",
+    "cell",
+    "subSection",
+    "section",
+    "plant",
+  ];
+
+  const userV2Fields = [
+    ["requestSheetCreatedBy", "requestSheetCreatedBy_V2"],
+    ["partQualityCheckedByPRD", "partQualityCheckedByPRD_V2"],
+    ["partQualityCheckedByMTD", "partQualityCheckedByMTD_V2"],
+    ["machineSafetyCheckedByPRD", "machineSafetyCheckedByPRD_V2"],
+    ["machineSafetyCheckedByMTD", "machineSafetyCheckedByMTD_V2"],
+  ];
+
+  let lastId = null;
+  let processed = 0;
+
+  while (true) {
+    const match = { ...baseMatch };
+    if (lastId) match._id = { $gt: lastId };
+
+    const batch = await RequestSheetOfBM.aggregate([
+      { $match: match },
+      { $sort: { _id: 1 } },
+      { $limit: BATCH_SIZE },
+      ...hierarchyLookups,
+      ...userLookups,
       {
-        _id: element?._id,
+        $project: {
+          _id: 1,
+          machine: { $arrayElemAt: ["$machine", 0] },
+          line: { $arrayElemAt: ["$line", 0] },
+          cell: { $arrayElemAt: ["$cell", 0] },
+          subSection: { $arrayElemAt: ["$subSection", 0] },
+          section: { $arrayElemAt: ["$section", 0] },
+          plant: { $arrayElemAt: ["$plant", 0] },
+          requestSheetCreatedBy_V2: {
+            $arrayElemAt: ["$requestSheetCreatedBy", 0],
+          },
+          partQualityCheckedByPRD_V2: {
+            $arrayElemAt: ["$partQualityCheckedByPRD", 0],
+          },
+          partQualityCheckedByMTD_V2: {
+            $arrayElemAt: ["$partQualityCheckedByMTD", 0],
+          },
+          machineSafetyCheckedByPRD_V2: {
+            $arrayElemAt: ["$machineSafetyCheckedByPRD", 0],
+          },
+          machineSafetyCheckedByMTD_V2: {
+            $arrayElemAt: ["$machineSafetyCheckedByMTD", 0],
+          },
+        },
       },
-      {
-        machine: element?.machine,
-        line: element?.line,
-        cell: element?.cell,
-        subSection: element?.subSection,
-        section: element?.section,
-        plant: element?.plant,
-        requestSheetCreatedBy_V2: element?.requestSheetCreatedBy,
-        partQualityCheckedByPRD_V2: element?.partQualityCheckedByPRD,
-        partQualityCheckedByMTD_V2: element?.partQualityCheckedByMTD,
-        machineSafetyCheckedByPRD_V2: element?.machineSafetyCheckedByPRD,
-        machineSafetyCheckedByMTD_V2: element?.machineSafetyCheckedByMTD,
+    ]).allowDiskUse(true);
 
-        // assignUser_V2: userRefObj,
-        // handOverUser_V2: userRefObj,
-      },
-    );
-    console.log("Updated :", index);
+    if (!batch.length) break;
+
+    lastId = batch[batch.length - 1]._id;
+
+    const operations = [];
+    for (const document of batch) {
+      const setFields = {};
+
+      for (const field of snapshotFields)
+        if (document[field]) setFields[field] = document[field];
+
+      for (const [, target] of userV2Fields)
+        if (document[target]) setFields[target] = document[target];
+
+      if (Object.keys(setFields).length)
+        operations.push({
+          updateOne: {
+            filter: { _id: document._id },
+            update: { $set: setFields },
+          },
+        });
+    }
+
+    if (operations.length)
+      await RequestSheetOfBM.bulkWrite(operations, { ordered: false });
+
+    processed += batch.length;
+    console.log("handleUpdateDB3: " + processed + " sheets processed");
   }
 
-  console.log("Completed");
+  console.log("handleUpdateDB3 complete: " + processed + " sheets processed");
 };
 
 const handleUpdateDB4 = async function () {
@@ -21543,6 +21746,16 @@ const migrateSafetyForms = async () => {
     "workUsingHighTemp",
   ];
 
+  /**
+   * Only forms that still hold the old string booleans. Without this filter
+   * every run rewrote the whole collection, including forms already migrated.
+   */
+  const needsConversion = {
+    $or: workFields.map((field) => ({
+      [`${field}.IsAccepted`]: { $in: ["true", "false"] },
+    })),
+  };
+
   const isAcceptedUpdates = {};
   workFields.forEach((field) => {
     isAcceptedUpdates[`${field}.IsAccepted`] = {
@@ -21556,9 +21769,33 @@ const migrateSafetyForms = async () => {
     };
   });
 
-  await SafetyForm.updateMany({}, [{ $set: isAcceptedUpdates }]);
+  const BATCH_SIZE = 500;
+  let lastId = null;
+  let processed = 0;
 
-  console.log("Migration complete");
+  while (true) {
+    const query = { ...needsConversion };
+    if (lastId) query._id = { $gt: lastId };
+
+    const documents = await SafetyForm.find(query, { _id: 1 })
+      .sort({ _id: 1 })
+      .limit(BATCH_SIZE)
+      .lean();
+
+    if (!documents.length) break;
+
+    lastId = documents[documents.length - 1]._id;
+
+    await SafetyForm.updateMany(
+      { _id: { $in: documents.map((document) => document._id) } },
+      [{ $set: isAcceptedUpdates }],
+    );
+
+    processed += documents.length;
+    console.log("migrateSafetyForms: " + processed + " forms processed");
+  }
+
+  console.log("migrateSafetyForms complete: " + processed + " forms processed");
 };
 
 // migrateSafetyForms();
